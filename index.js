@@ -563,10 +563,50 @@ function getBlockFloors(m) {
     return Array.from({ length: originals.length }, (_, k) => start + k);
 }
 
+/** 一个 chat 元素覆盖的原始楼层数：压缩块算它包含的原文条数，普通消息算 1 */
+function getFloorSpan(m) {
+    if (!m?.extra?.[MARK]) return 1;
+    const fl = getBlockFloors(m);
+    return Math.max(1, fl.length || Number(m.extra?.ccx_count) || 1);
+}
+/**
+ * 建立 chat 索引 → 原始楼层范围 的映射。
+ * 楼层号在压缩前后保持稳定：压缩块沿用其记录的原始楼层，其余消息顺延。
+ */
+function buildFloorMap(chat) {
+    const map = [];
+    let floor = 0;
+    for (const m of (chat || [])) {
+        const span = getFloorSpan(m);
+        const compressed = !!m?.extra?.[MARK];
+        const fl = compressed ? getBlockFloors(m) : [];
+        const start = fl.length ? fl[0] : floor;
+        const end = fl.length ? fl[fl.length - 1] : floor + span - 1;
+        map.push({ start, end, span, compressed });
+        floor = Math.max(end + 1, floor + span);
+    }
+    return { map, total: floor };
+}
+/** 聊天总层数（压缩前的原始楼层数，压缩后不减少） */
+function getFloorCount(chat) {
+    return buildFloorMap(chat).total;
+}
+/** 原始楼层号 → 当前 chat 索引；落在压缩块内时返回该块 */
+function floorToChatIndex(chat, floor) {
+    const { map } = buildFloorMap(chat);
+    if (!map.length) return 0;
+    for (let i = 0; i < map.length; i++) {
+        if (floor >= map[i].start && floor <= map[i].end) return i;
+    }
+    return floor < map[0].start ? 0 : map.length - 1;
+}
+
 function makeBlock(summary, indices, originals, stats, fallbackSource, floorsOverride) {
     const ctx = getCtx();
-    const from = indices[0];
-    const to = indices[indices.length - 1];
+    // 块标签显示压缩前的稳定楼层号；没有楼层映射时退回当前索引
+    const shownFloors = Array.isArray(floorsOverride) && floorsOverride.length ? floorsOverride : indices;
+    const from = shownFloors[0];
+    const to = shownFloors[shownFloors.length - 1];
     let text = renderBlockTemplate(from, to, summary);
     if (config.adv.addGuide) text += `\n\n${GUIDE_TEXT}`;
     const asUser = config.adv.blockRole === 'user';
@@ -621,14 +661,15 @@ async function persist() {
 }
 function getPendingInfo() {
     const chat = getChat();
+    const { map, total } = buildFloorMap(chat);
     let anchor = -1;
     for (let i = chat.length - 1; i >= 0; i--) {
         if (chat[i]?.extra?.[MARK]) { anchor = i; break; }
     }
     const keep = Math.max(0, Number(config.auto.keep) || 0);
-    const end = chat.length - 1 - keep;
-    const start = anchor + 1;
-    return { anchor, start, end, pending: Math.max(0, end - start + 1) };
+    const end = total - 1 - keep;
+    const start = anchor < 0 ? 0 : (map[anchor]?.end ?? anchor) + 1;
+    return { anchor, start, end, pending: Math.max(0, end - start + 1), total };
 }
 
 /** 自动压缩单次最多处理几段，0 = 不限 */
@@ -641,10 +682,13 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
     if (busy) { toast('已有压缩任务在运行', 'warning'); return; }
     const chat = getChat();
     if (!chat.length) { toast('当前没有聊天记录', 'warning'); return; }
-    from = clampInt(from, 0, chat.length - 1, 0);
-    to = clampInt(to, 0, chat.length - 1, chat.length - 1);
-    if (from > to) [from, to] = [to, from];
-    let segments = splitSegments(chat, from, to, chunk, !!skip, mode === 'merge');
+    const { map, total } = buildFloorMap(chat);
+    // from / to 是压缩前的稳定楼层号，先映射到当前消息索引
+    const shownFrom = clampInt(from, 0, Math.max(0, total - 1), 0);
+    const shownTo = clampInt(to, 0, Math.max(0, total - 1), Math.max(0, total - 1));
+    const fromIdx = floorToChatIndex(chat, Math.min(shownFrom, shownTo));
+    const toIdx = floorToChatIndex(chat, Math.max(shownFrom, shownTo));
+    let segments = splitSegments(chat, fromIdx, toIdx, chunk, !!skip, mode === 'merge');
     // 自动压缩限制单次请求数：一次只处理前几段，剩下的等冷却结束后再继续
     if (reason === '自动') {
         const before = segments.length;
@@ -663,7 +707,7 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
 
     stopFlag = false;
     setBusy(true);
-    log(`${reason}压缩开始：楼层 ${from}–${to}，共 ${segments.length} 段，模型 ${config.api.model}`);
+    log(`${reason}压缩开始：楼层 ${Math.min(shownFrom, shownTo)}–${Math.max(shownFrom, shownTo)}（共 ${total} 楼），共 ${segments.length} 段，模型 ${config.api.model}`);
     if ((config.length?.mode || 'off') !== 'off') log(`输出字数：${describeLengthMode()}`);
     if (reason === '自动') appendAutoLog(`触发压缩：${from}–${to} 楼，${segments.length} 段`);
 
@@ -681,8 +725,12 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
         for (let i = 0; i < segments.length; i++) {
             if (stopFlag) { log('已收到停止指令，提前结束'); break; }
             const seg = segments[i];
-            const first = seg.indices[0];
-            const last = seg.indices[seg.indices.length - 1];
+            const firstIdx = seg.indices[0];
+            const lastIdx = seg.indices[seg.indices.length - 1];
+            const first = map[firstIdx]?.start ?? firstIdx;
+            const last = map[lastIdx]?.end ?? lastIdx;
+            // 每条消息对应的稳定楼层号，写进块的 ccx_floors
+            const segFloors = seg.indices.map(idx => map[idx]?.start ?? idx);
             setProgress(i, segments.length, `第 ${i + 1}/${segments.length} 段 · 楼层 ${first}–${last}（${seg.indices.length} 条）`);
             try {
                 const originals = seg.indices.map(idx => chat[idx]);
@@ -698,7 +746,7 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
                     beforeTokens: estimateTokens(originalText),
                     afterTokens: estimateTokens(summary),
                 };
-                const msg = makeBlock(summary, seg.indices, originals.map(clone), stats, originals[0]);
+                const msg = makeBlock(summary, seg.indices, originals.map(clone), stats, originals[0], segFloors);
                 // 自检：额外一次请求，挑出摘要省略了什么；结果存 extra，不进上下文
                 if (config.check?.enabled && summary) {
                     try {
@@ -1352,7 +1400,9 @@ async function refreshStats() {
         return s + (st ? Math.max(0, (st.beforeChars || 0) - (st.afterChars || 0)) : 0);
     }, 0);
     const set = (id, v) => { const el = $id(id); if (el) el.textContent = v; };
-    set('ccx-stat-floors', String(chat.length));
+    const floorInfo = buildFloorMap(chat);
+    set('ccx-stat-floors', String(floorInfo.total));
+    set('ccx-stat-messages', String(chat.length));
     set('ccx-stat-blocks', String(blocks.length));
     set('ccx-stat-chars', chars.toLocaleString('zh-CN'));
     set('ccx-stat-saved', saved.toLocaleString('zh-CN'));
@@ -1360,10 +1410,11 @@ async function refreshStats() {
     updateAutoHint();
     const allText = chat.map(m => String(m?.mes ?? '')).join('\n');
     countTokensSafe(allText).then(n => set('ccx-stat-tokens', n.toLocaleString('zh-CN')));
+    const floorMax = Math.max(0, floorInfo.total - 1);
     const to = $id('ccx-manual-to');
-    if (to) to.max = Math.max(0, chat.length - 1);
+    if (to) to.max = floorMax;
     const from = $id('ccx-manual-from');
-    if (from) from.max = Math.max(0, chat.length - 1);
+    if (from) from.max = floorMax;
     updateBadge();
 }
 function updateBadge() {
@@ -1702,10 +1753,13 @@ function previewLengthTargets() {
     syncFromUI();
     const chat = getChat();
     if (!chat.length) { toast('当前没有聊天记录', 'warning'); return; }
-    let from = clampInt(config.manual.from, 0, chat.length - 1, 0);
-    let to = clampInt(config.manual.to, 0, chat.length - 1, chat.length - 1);
+    const floorTotal = getFloorCount(chat);
+    let from = clampInt(config.manual.from, 0, Math.max(0, floorTotal - 1), 0);
+    let to = clampInt(config.manual.to, 0, Math.max(0, floorTotal - 1), Math.max(0, floorTotal - 1));
     if (from > to) [from, to] = [to, from];
-    const segs = splitSegments(chat, from, to, config.manual.chunk,
+    const fromIdx = floorToChatIndex(chat, from);
+    const toIdx = floorToChatIndex(chat, to);
+    const segs = splitSegments(chat, fromIdx, toIdx, config.manual.chunk,
         config.manual.skipCompressed, config.manual.mode === 'merge');
     if (!segs.length) { toast('范围内没有可压缩的楼层', 'warning'); return; }
     const targets = segs.map(s => computeTargetChars(formatOriginal(chat, s.indices).length, segs.length));
@@ -2015,18 +2069,18 @@ function bindUI() {
 
     // 手动压缩
     $id('ccx-btn-all')?.addEventListener('click', () => {
-        const len = getChat().length;
+        const total = getFloorCount(getChat());
         const f = $id('ccx-manual-from'), t = $id('ccx-manual-to');
         if (f) f.value = 0;
-        if (t) t.value = Math.max(0, len - 1);
+        if (t) t.value = Math.max(0, total - 1);
         syncFromUI();
         toast('已全选上文；建议用「保留最近 10 楼」避免压缩最近对话', 'info');
     });
     $id('ccx-btn-recent')?.addEventListener('click', () => {
-        const len = getChat().length;
+        const total = getFloorCount(getChat());
         const f = $id('ccx-manual-from'), t = $id('ccx-manual-to');
         if (f) f.value = 0;
-        if (t) t.value = Math.max(0, len - 11);
+        if (t) t.value = Math.max(0, total - 11);
         syncFromUI();
     });
     $id('ccx-btn-refresh')?.addEventListener('click', () => { refreshStats(); toast('统计已刷新', 'success'); });

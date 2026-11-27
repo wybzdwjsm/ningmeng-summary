@@ -25,6 +25,7 @@
     <section class="ccx-pane active" data-pane="home">
       <div class="ccx-stats">
         <div class="ccx-stat"><span class="ccx-stat-v" id="ccx-stat-floors">0</span><span class="ccx-stat-k">总楼层</span></div>
+        <div class="ccx-stat"><span class="ccx-stat-v" id="ccx-stat-messages">0</span><span class="ccx-stat-k">当前消息</span></div>
         <div class="ccx-stat"><span class="ccx-stat-v" id="ccx-stat-blocks">0</span><span class="ccx-stat-k">压缩块</span></div>
         <div class="ccx-stat"><span class="ccx-stat-v" id="ccx-stat-chars">0</span><span class="ccx-stat-k">上文字数</span></div>
         <div class="ccx-stat"><span class="ccx-stat-v" id="ccx-stat-tokens">—</span><span class="ccx-stat-k">估算 token</span></div>
@@ -34,7 +35,7 @@
       <details class="ccx-sec" open>
         <summary>手动压缩 · 指定任意楼层</summary>
         <div class="ccx-sec-body">
-          <p class="ccx-note">楼层号与聊天区左侧的编号一致，从 <b>0</b> 开始、含首尾。压缩后，选中楼层会被<strong>替换成压缩记录</strong>：往上翻看到的就是压缩内容，发给模型的上下文同时变短。</p>
+          <p class="ccx-note">楼层号按<b>压缩前的原始编号</b>，从 <b>0</b> 开始、含首尾——压缩不会改变后面的楼层号，第 50 楼压缩前后都是第 50 楼。统计里的「总楼层」也是原始层数，「当前消息」才是压缩后的条数。</p>
           <div class="ccx-row ccx-row-3">
             <label>从楼层<input type="number" id="ccx-manual-from" min="0" step="1" value="0"></label>
             <label>到楼层<input type="number" id="ccx-manual-to" min="0" step="1" value="0"></label>
