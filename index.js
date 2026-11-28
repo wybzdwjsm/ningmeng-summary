@@ -669,7 +669,19 @@ function getPendingInfo() {
     const keep = Math.max(0, Number(config.auto.keep) || 0);
     const end = total - 1 - keep;
     const start = anchor < 0 ? 0 : (map[anchor]?.end ?? anchor) + 1;
-    return { anchor, start, end, pending: Math.max(0, end - start + 1), total };
+    // 待压缩楼层只数未压缩的普通消息，压缩块本身不计入
+    let plainCount = 0;
+    for (let i = anchor + 1; i < chat.length; i++) {
+        const m = chat[i];
+        if (!m?.extra?.[MARK] && (map[i]?.start ?? i) <= end) plainCount += 1;
+    }
+    const pending = Math.max(0, Math.min(end - start + 1, plainCount));
+    return { anchor, start, end, pending, plainCount, total };
+}
+/** 只压满整批：返回本次应压缩的楼层数，余数留到下次 */
+function getFullBatchCount(pending) {
+    const batch = Math.max(2, Number(config.auto.interval) || 10);
+    return Math.floor(Math.max(0, pending) / batch) * batch;
 }
 
 /** 自动压缩单次最多处理几段，0 = 不限 */
@@ -1370,6 +1382,8 @@ function scheduleRefreshStats() {
 function updateAutoHint() {
     const info = getPendingInfo();
     const threshold = Math.max(2, Number(config.auto.interval) || 10);
+    const fullCount = getFullBatchCount(info.pending);
+    const remainder = info.pending - fullCount;
     let status;
     if (!config.auto.enabled) {
         status = `自动压缩已关闭 · 当前待压缩 ${info.pending} 楼`;
@@ -1379,10 +1393,11 @@ function updateAutoHint() {
         const left = Math.max(0, (Number(config.auto.cooldownSec) || 0) * 1000 - (Date.now() - lastAutoRunAt));
         if (left > 0) {
             status = `冷却中 ${Math.ceil(left / 1000)} 秒 · 当前 ${info.pending}/${threshold} 楼`;
-        } else if (info.pending >= threshold) {
-            status = `已达标 ${info.pending}/${threshold} 楼，即将触发自动压缩`;
+        } else if (fullCount >= threshold) {
+            status = `已达标：本次压 ${fullCount} 楼，余 ${remainder} 楼不满一批不压`;
         } else {
-            status = `再增加 ${threshold - info.pending} 楼触发（当前 ${info.pending}/${threshold}）`;
+            const need = threshold - info.pending;
+            status = `再增加 ${need} 楼凑满一批（当前 ${info.pending}/${threshold}，压缩块不计入）`;
         }
     }
     const tail = ` · 锚点 ${info.anchor < 0 ? '无' : `${info.anchor} 楼`} · 可压缩 ${info.start}–${info.end}`;
@@ -1525,17 +1540,20 @@ function scheduleAuto(force = false) {
         if (!force && Date.now() - lastAutoRunAt < cooldown) return;
         const info = getPendingInfo();
         const threshold = Math.max(2, Number(config.auto.interval) || 10);
-        if (info.pending < threshold || info.end < info.start) {
-            if (force) toast(`当前待压缩 ${info.pending} 楼，未达到阈值 ${threshold}`, 'info');
+        const fullCount = getFullBatchCount(info.pending);
+        if (fullCount < threshold || info.end < info.start) {
+            if (force) toast(`当前待压缩 ${info.pending} 楼，不足 ${threshold} 楼的整批，暂不压缩`, 'info');
             refreshStats();
             return;
         }
         if (!config.auto.enabled && force) { toast('自动压缩未启用，仅完成检测', 'info'); return; }
+        // 只压满整批，剩余不足一批的楼层留到下次
+        const batchTo = info.start + fullCount - 1;
         autoRunning = true;
         lastAutoRunAt = Date.now();
         try {
             await runCompression({
-                from: info.start, to: info.end,
+                from: info.start, to: batchTo,
                 chunk: config.auto.chunk, mode: 'chunk', skip: true, reason: '自动',
             });
         } finally {

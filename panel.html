@@ -213,7 +213,7 @@
         <summary>自动检测 · 每 N 楼压缩一次</summary>
         <div class="ccx-sec-body">
           <label class="ccx-check"><input type="checkbox" id="ccx-auto-enabled"> 启用自动压缩</label>
-          <p class="ccx-note">插件会实时检测「上次压缩之后新增的未压缩楼层」。一旦达到阈值，就自动把靠前的旧楼层按分段大小压缩，末段最近的若干楼始终保留原文。</p>
+          <p class="ccx-note">插件实时检测「上次压缩之后新增的未压缩楼层」——<b>压缩块本身不计入楼层数</b>。凑满阈值的一批才压缩，例如设 10 楼一次、共有 17 楼，就只压前 10 楼，剩 7 楼不满一批留到下次；末段最近的若干楼始终保留原文。</p>
           <div class="ccx-row ccx-row-2">
             <label>触发阈值（每多少楼一次）<input type="number" id="ccx-auto-interval" min="2" step="1" value="10"></label>
             <label>每几楼压成一条<input type="number" id="ccx-auto-chunk" min="1" step="1" value="10"></label>

@@ -6,7 +6,7 @@
 
 **压缩结果直接写回聊天记录，不写世界书、不额外注入——往上翻看到的就是压缩后的内容，发给模型的上下文同时变短。**
 
-![version](https://img.shields.io/badge/version-v1.6.0-6d4df6?style=flat-square)
+![version](https://img.shields.io/badge/version-v1.7.0-6d4df6?style=flat-square)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.18%2B-8b5cf6?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI%20Compatible-4b2fc4?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-1f1b2e?style=flat-square)
@@ -78,7 +78,7 @@ SillyTavern 构建 Chat Completions 提示词时只读取 `chat[i].mes`，而 `i
 
 - **悬浮球**：右下角可拖拽，点一下打开面板；角标显示待压缩楼层数。ST 扩展设置里另有后备入口。
 - **手动压缩**：输入任意起止楼层（0 起、含首尾），可设「每 N 楼压成一条」或「整段合并成一条」，支持中途停止。
-- **自动检测**：达到阈值自动压缩，可设触发时机、保留最近 K 楼、冷却时间与单次最多段数；自动页实时显示「还差几楼触发」。
+- **自动检测 · 满批压缩**：只数未压缩的普通楼层（压缩块不计入），凑满阈值的一批才压——设 10 楼一次、有 17 楼就只压 10 楼，余 7 楼留到下次；可设触发时机、保留最近 K 楼、冷却与段数上限，自动页实时显示本次压多少、余多少。
 - **自选 API**：OpenAI Chat Completions 兼容；连接保存、测试连接、测试生成、加载模型列表、下拉选模型或手填。
 - **破限词 / 破甲词**：破限词作为第一条 system 消息发送；破甲词紧随其后，用于压缩请求，内容由用户自定。
 - **提示词预设**：三套压缩任务提示词（极简 / 均衡 / 详实）、可编辑的显示模板、二次压缩提示词、自检提示词。
@@ -175,6 +175,6 @@ README.md       本文件
 
 <div align="center">
 
-当前版本 **v1.6.0** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
+当前版本 **v1.7.0** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
 
 </div>
