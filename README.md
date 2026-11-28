@@ -6,7 +6,7 @@
 
 **压缩结果直接写回聊天记录，不写世界书、不额外注入——往上翻看到的就是压缩后的内容，发给模型的上下文同时变短。**
 
-![version](https://img.shields.io/badge/version-v1.7.0-6d4df6?style=flat-square)
+![version](https://img.shields.io/badge/version-v1.8.0-6d4df6?style=flat-square)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.18%2B-8b5cf6?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI%20Compatible-4b2fc4?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-1f1b2e?style=flat-square)
@@ -42,7 +42,7 @@ SillyTavern 构建 Chat Completions 提示词时只读取 `chat[i].mes`，而 `i
 
 - **楼层号稳定**：按压缩前的原始楼层编号，压缩不会让后面的楼层重新编号——第 50 楼压缩前后都是第 50 楼。面板区分「总楼层」（原始层数）与「当前消息」（压缩后条数）。
 - **可逆**：原文内联存在压缩块的 `extra` 里，随时只读查看、按楼层选择性还原，或整体回滚。
-- **可控**：段数、字数、停顿、节流、超时全部可调；每段压缩后还能追加一次自检，列出「摘要省略了什么」。
+- **可控**：段数、字数、停顿、节流、超时全部可调；每段压缩后还能追加一次自检，列出「摘要省略了什么」，并在后续压缩中把遗漏补回来。
 - **克制**：不干扰正常生成——生成回复期间不启动自动压缩；面板 token 统计走本地估算，不产生额外 HTTP 请求；自动压缩有冷却与单次段数上限。
 
 ## 适合谁
@@ -84,7 +84,7 @@ SillyTavern 构建 Chat Completions 提示词时只读取 `chat[i].mes`，而 `i
 - **提示词预设**：三套压缩任务提示词（极简 / 均衡 / 详实）、可编辑的显示模板、二次压缩提示词、自检提示词。
 - **输出字数**：不限制 / 按原文比例 / 每段固定字数 / 整次总字数四种模式，可预览本次目标字数。
 - **请求节流**：生成请求之间随机间隔，段间可设固定停顿或随机区间；超时默认 600 秒，等待中可随时停止。
-- **压缩块编辑 / 自检**：直接改写进入上下文的文字；每段压缩后自检并列出省略内容，结果不进入上下文。
+- **压缩块编辑 / 自检复用**：直接改写进入上下文的文字；每段压缩后自检列出省略内容，并可选在下一段压缩时补录遗漏（默认，不占平时上下文）或直接写进压缩块正文。
 - **原文查看与还原**：只读查看器可搜索、复制、按楼层勾选还原；面板输入 `3`、`3-7`、`3,5,9` 也能预览。
 - **备份与迁移**：内联原文、IndexedDB 自动快照、导出完整备份、设置导出 / 导入。
 
@@ -175,6 +175,6 @@ README.md       本文件
 
 <div align="center">
 
-当前版本 **v1.7.0** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
+当前版本 **v1.8.0** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
 
 </div>
