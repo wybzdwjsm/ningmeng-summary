@@ -1114,7 +1114,8 @@ function renderArchivePreview() {
     }
     archivePreview.forEach((e, idx) => {
         const row = ccxEl('label', 'ccx-arch-item');
-        row.dataset.search = `${e.floor} ${e.roleName} ${e.text}`.toLowerCase();
+        const chars = String(e.text || '').length;
+        row.dataset.search = `${e.floor} ${e.roleName} ${chars} ${e.text}`.toLowerCase();
         if (!e.currentOnly) {
             const cb = document.createElement('input');
             cb.type = 'checkbox';
@@ -1125,8 +1126,11 @@ function renderArchivePreview() {
         }
         const main = ccxEl('div', 'ccx-arch-main');
         const d = formatArchiveDate(e.date);
-        main.appendChild(ccxEl('div', 'ccx-arch-meta',
-            `${e.currentOnly ? '当前' : '原'}第 ${e.floor} 楼 · ${e.roleName}${d ? ` · ${d}` : ''}`));
+        const meta = ccxEl('div', 'ccx-arch-meta');
+        meta.appendChild(document.createTextNode(`${e.currentOnly ? '当前' : '原'}第 ${e.floor} 楼 · ${e.roleName} · `));
+        meta.appendChild(ccxEl('span', 'ccx-arch-chars', `${chars.toLocaleString('zh-CN')} 字`));
+        if (d) meta.appendChild(document.createTextNode(` · ${d}`));
+        main.appendChild(meta);
         main.appendChild(ccxEl('div', 'ccx-arch-body', e.text || '（空消息）'));
         row.appendChild(main);
         box.appendChild(row);
@@ -1337,15 +1341,19 @@ function openArchiveViewer({ blockIndex = null, floors = null, title = '' } = {}
     }
     entries.forEach((e, idx) => {
         const row = ccxEl('label', 'ccx-arch-item');
-        row.dataset.search = `${e.floor} ${e.roleName} ${e.text}`.toLowerCase();
+        const chars = String(e.text || '').length;
+        row.dataset.search = `${e.floor} ${e.roleName} ${chars} ${e.text}`.toLowerCase();
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.dataset.entry = String(idx);
         row.appendChild(cb);
         const main = ccxEl('div', 'ccx-arch-main');
         const d = formatArchiveDate(e.date);
-        main.appendChild(ccxEl('div', 'ccx-arch-meta',
-            `原第 ${e.floor} 楼 · ${e.roleName}${d ? ` · ${d}` : ''} · 来自当前第 ${e.blockIndex} 楼压缩块`));
+        const meta = ccxEl('div', 'ccx-arch-meta');
+        meta.appendChild(document.createTextNode(`原第 ${e.floor} 楼 · ${e.roleName} · `));
+        meta.appendChild(ccxEl('span', 'ccx-arch-chars', `${chars.toLocaleString('zh-CN')} 字`));
+        meta.appendChild(document.createTextNode(`${d ? ` · ${d}` : ''} · 来自当前第 ${e.blockIndex} 楼压缩块`));
+        main.appendChild(meta);
         main.appendChild(ccxEl('div', 'ccx-arch-body', e.text || '（空消息）'));
         row.appendChild(main);
         list.appendChild(row);
@@ -1354,8 +1362,13 @@ function openArchiveViewer({ blockIndex = null, floors = null, title = '' } = {}
 
     const foot = ccxEl('div', 'ccx-archive-foot');
     const status = ccxEl('span', 'ccx-archive-status', '');
+    const totalChars = entries.reduce((s, e) => s + String(e.text || '').length, 0);
     const updateStatus = () => {
-        status.textContent = `共 ${entries.length} 条 · 已勾选 ${list.querySelectorAll('input[type="checkbox"]:checked').length} 条`;
+        const picked = [...list.querySelectorAll('input[type="checkbox"]:checked')]
+            .map(cb => entries[Number(cb.dataset.entry)]).filter(Boolean);
+        const pickedChars = picked.reduce((s, e) => s + String(e.text || '').length, 0);
+        status.textContent = `共 ${entries.length} 条 · ${totalChars.toLocaleString('zh-CN')} 字`
+            + (picked.length ? ` · 已勾选 ${picked.length} 条 / ${pickedChars.toLocaleString('zh-CN')} 字` : '');
     };
     list.addEventListener('change', updateStatus);
     const copyBtn = ccxEl('button', 'ccx-btn', '复制选中');

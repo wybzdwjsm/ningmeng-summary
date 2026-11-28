@@ -6,7 +6,7 @@
 
 **压缩结果直接写回聊天记录，不写世界书、不额外注入——往上翻看到的就是压缩后的内容，发给模型的上下文同时变短。**
 
-![version](https://img.shields.io/badge/version-v1.8.0-6d4df6?style=flat-square)
+![version](https://img.shields.io/badge/version-v1.8.1-6d4df6?style=flat-square)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.18%2B-8b5cf6?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI%20Compatible-4b2fc4?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-1f1b2e?style=flat-square)
@@ -175,6 +175,6 @@ README.md       本文件
 
 <div align="center">
 
-当前版本 **v1.8.0** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
+当前版本 **v1.8.1** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
 
 </div>
