@@ -183,16 +183,8 @@
       <details class="ccx-sec">
         <summary>压缩自检 · 省略了什么（含破甲词）</summary>
         <div class="ccx-sec-body">
-          <p class="ccx-note">每段压缩完成后，插件会再发一次请求，让模型对照原文列出摘要<b>省略了哪些会影响后续剧情的信息</b>。点聊天区压缩块上的「自检」按钮查看。自检失败不影响压缩结果。</p>
+          <p class="ccx-note">每段压缩完成后，插件会再发一次请求，让模型对照原文列出摘要<b>省略了哪些会影响后续剧情的信息</b>。结果保存在压缩块里，点聊天区压缩块上的「自检」按钮查看；<b>不会进入发给模型的上下文</b>，不浪费 token。自检失败不影响压缩结果。</p>
           <label class="ccx-check"><input type="checkbox" id="ccx-check-enabled" checked> 启用压缩后自检（每段多一次请求，同样受节流控制）</label>
-          <label>自检结果用途
-            <select id="ccx-check-usemode">
-              <option value="next">下一段压缩时补录遗漏（默认，不占平时上下文）</option>
-              <option value="inline">直接写进压缩块正文（读取时即在上下文里）</option>
-              <option value="off">只查看，不参与后续压缩</option>
-            </select>
-          </label>
-          <p class="ccx-note">「下一段补录」会把此前自检发现的遗漏带给下一次压缩，让新摘要优先补回这些内容，补过一次后不再重复注入；「直接写进正文」会把清单追加到压缩块里，代价是常驻占用 token。三种模式都只在自检启用时生效。</p>
           <p class="ccx-note"><b>自检提示词</b>：定义检查什么、怎么输出。自检请求只发送这一段，不含破限词与破甲词。</p>
           <textarea id="ccx-check-prompt" rows="10" spellcheck="false"></textarea>
           <div class="ccx-row"><button type="button" class="ccx-btn ccx-btn-primary" id="ccx-btn-save-check">保存自检设置</button><button type="button" class="ccx-btn" id="ccx-btn-reset-check">恢复默认</button></div>

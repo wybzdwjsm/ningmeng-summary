@@ -82,8 +82,7 @@ const DEFAULT_CONFIG = {
     blockTemplate: DEFAULT_BLOCK_TEMPLATE,
     recompressPrompt: DEFAULT_RECOMPRESS_PROMPT,
     // 自检（压缩后多一步）：结果存 extra.ccx_check，不进上下文
-    // 自检结果用途：next=下一段压缩时补录（默认）/ inline=直接写进压缩块 / off=只查看
-    check: { enabled: true, prompt: DEFAULT_CHECK_PROMPT, useMode: 'next' },
+    check: { enabled: true, prompt: DEFAULT_CHECK_PROMPT },
     manual: { from: 0, to: 0, chunk: 10, mode: 'chunk', skipCompressed: true },
     // 输出字数：off / ratio(按原文百分比) / perChunk(每段固定字数) / total(整次总字数，均分到各段)
     length: { mode: 'off', ratio: 20, perChunk: 300, total: 800, override: true },
@@ -411,7 +410,7 @@ async function callChat(messages, maxTokensOverride) {
     if (!content.trim()) throw new Error('模型返回内容为空（推理模型可能需要更大的 max_tokens，或结果在其它字段）');
     return { content, usage: data?.usage ?? null, raw: data };
 }
-async function requestSummary(originalText, promptText, targetChars = null, checkNotes = '') {
+async function requestSummary(originalText, promptText, targetChars = null) {
     const lengthInstruction = buildLengthInstruction(targetChars, String(originalText || '').length);
     const systemParts = [
         String(config.jailbreak || '').trim(),
@@ -419,12 +418,9 @@ async function requestSummary(originalText, promptText, targetChars = null, chec
         String(promptText || PRESETS.balanced).trim(),
         lengthInstruction,
     ].filter(Boolean);
-    const notesPart = String(checkNotes || '').trim()
-        ? `\n\n【上次压缩自检发现的遗漏 —— 这些是原文里确实存在、但此前摘要没写进去的内容。请在本次输出中优先把它们补回来；如果本次原文里没有对应内容，就不要凭空捏造。】\n${String(checkNotes).trim()}\n`
-        : '';
     const messages = [
         { role: 'system', content: systemParts.join('\n\n----\n\n') || PRESETS.balanced },
-        { role: 'user', content: `以下是需要压缩的聊天记录原文：\n\n${originalText}${notesPart}\n请严格按照系统提示的要求输出压缩结果。` },
+        { role: 'user', content: `以下是需要压缩的聊天记录原文：\n\n${originalText}\n\n请严格按照系统提示的要求输出压缩结果。` },
     ];
     // 目标字数较大时自动抬高 max_tokens，避免结果被 API 截断
     const baseTokens = Number(config.adv.maxTokens) || 4096;
@@ -433,27 +429,6 @@ async function requestSummary(originalText, promptText, targetChars = null, chec
     const cleaned = cleanSummary(content);
     if (!cleaned) throw new Error('模型返回内容清洗后为空');
     return cleaned;
-}
-/**
- * 收集本次压缩范围内各压缩块的自检结果，作为「遗漏参考」传给下一次压缩。
- * 已标记为已补录（ccx_check_used）的不再重复注入。
- */
-function collectCheckNotes(chat, indices) {
-    const cfg = config.check || DEFAULT_CONFIG.check;
-    if (cfg.useMode !== 'next') return '';
-    const lines = [];
-    for (const idx of (indices || [])) {
-        const m = chat?.[idx];
-        const txt = String(m?.extra?.ccx_check || '').trim();
-        if (!txt || !(m?.extra?.[MARK])) continue;
-        if (m.extra.ccx_check_used) continue;
-        lines.push(txt);
-    }
-    // 去重、去「无遗漏」、限条数，避免重复注入把提示词撑大
-    return [...new Set(lines.flatMap(s => s.split('\n')).map(s => s.trim()).filter(Boolean))]
-        .filter(s => !/^无遗漏$/.test(s.replace(/^[-•]\s*/, '')))
-        .slice(0, 40)
-        .join('\n');
 }
 /** 自检：把原文与摘要一起交给模型，让它列出被省略的关键信息 */
 async function requestCheck(originalText, summaryText) {
@@ -735,10 +710,6 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
         }
     }
     if (!segments.length) { toast('选中范围内没有可压缩的消息', 'warning'); return; }
-    // 收集此前各压缩块自检发现的遗漏，供本次各段补录（default: next 模式）
-    const noteIndices = chat.map((m, idx) => (m?.extra?.[MARK] && !m.extra.ccx_check_used ? idx : -1)).filter(idx => idx >= 0);
-    const sharedCheckNotes = collectCheckNotes(chat, noteIndices);
-    if (sharedCheckNotes) log(`带入此前自检遗漏 ${sharedCheckNotes.split('\n').length} 条，供本次摘要补录`);
     if (!String(config.api.url || config.api.proxy).trim()) {
         toast('请先在「API」页填写并保存连接配置', 'error'); switchTab('api'); return;
     }
@@ -778,7 +749,7 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
                 const originalText = formatOriginal(chat, seg.indices);
                 const inputText = truncateMiddle(originalText, Number(config.adv.maxInput) || 0);
                 const targetChars = computeTargetChars(inputText.length, segments.length);
-                const summary = await requestSummary(inputText, config.taskPrompt, targetChars, sharedCheckNotes);
+                const summary = await requestSummary(inputText, config.taskPrompt, targetChars);
                 const beforeChars = originals.reduce((s, m) => s + String(m?.mes ?? '').length, 0);
                 const stats = {
                     beforeChars,
@@ -793,14 +764,6 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
                     try {
                         const checkText = await requestCheck(inputText, summary);
                         msg.extra.ccx_check = checkText || '';
-                        // inline 模式：把遗漏清单直接追加到压缩块正文，随之上文一起被读取
-                        if (checkText && (config.check?.useMode === 'inline')) {
-                            const extra = `\n\n【自检补记 · 可能被省略的内容】\n${checkText}`;
-                            msg.mes = String(msg.mes || '') + extra;
-                            if (Array.isArray(msg.swipes) && msg.swipes.length) {
-                                msg.swipes[msg.swipes.length - 1] = msg.mes;
-                            }
-                        }
                         log(`✓ 第 ${i + 1} 段自检完成：${checkText ? checkText.split('\n').length : 0} 条遗漏`, 'ok');
                     } catch (e) {
                         msg.extra.ccx_check = '';
@@ -847,13 +810,6 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
                 toast('压缩期间聊天已切换，结果未写入', 'error');
             } else {
                 const beforeLen = chat.length;
-                // 已补录过的旧块标记为已用，避免后续重复注入同样的遗漏
-                if (sharedCheckNotes) {
-                    for (const idx of noteIndices) {
-                        const m = chat[idx];
-                        if (m?.extra?.[MARK] && m.extra.ccx_check) m.extra.ccx_check_used = true;
-                    }
-                }
                 applyReplacements(reps, chat);
                 await persist();
                 log(`已写入 ${reps.length} 个压缩块，聊天楼层 ${beforeLen} → ${chat.length}`, 'ok');
@@ -886,9 +842,8 @@ async function recompress() {
         const text = blocks.map(b => String(b.mes ?? '')).join('\n\n---\n\n');
         const input = truncateMiddle(text, Number(config.adv.maxInput) || 0);
         const targetChars = computeTargetChars(input.length, 1);
-        const reNotes = collectCheckNotes(chat, idxs);
-        log(`二次压缩：合并 ${idxs.length} 个压缩块，输入 ${input.length} 字${targetChars ? `，目标 ${targetChars} 字` : ''}${reNotes ? `，带入 ${reNotes.split('\n').length} 条自检遗漏` : ''}`);
-        const summary = await requestSummary(input, config.recompressPrompt, targetChars, reNotes);
+        log(`二次压缩：合并 ${idxs.length} 个压缩块，输入 ${input.length} 字${targetChars ? `，目标 ${targetChars} 字` : ''}`);
+        const summary = await requestSummary(input, config.recompressPrompt, targetChars);
         const originals = [];
         const floors = [];
         for (const b of blocks) {
@@ -1114,8 +1069,7 @@ function renderArchivePreview() {
     }
     archivePreview.forEach((e, idx) => {
         const row = ccxEl('label', 'ccx-arch-item');
-        const chars = String(e.text || '').length;
-        row.dataset.search = `${e.floor} ${e.roleName} ${chars} ${e.text}`.toLowerCase();
+        row.dataset.search = `${e.floor} ${e.roleName} ${e.text}`.toLowerCase();
         if (!e.currentOnly) {
             const cb = document.createElement('input');
             cb.type = 'checkbox';
@@ -1126,11 +1080,8 @@ function renderArchivePreview() {
         }
         const main = ccxEl('div', 'ccx-arch-main');
         const d = formatArchiveDate(e.date);
-        const meta = ccxEl('div', 'ccx-arch-meta');
-        meta.appendChild(document.createTextNode(`${e.currentOnly ? '当前' : '原'}第 ${e.floor} 楼 · ${e.roleName} · `));
-        meta.appendChild(ccxEl('span', 'ccx-arch-chars', `${chars.toLocaleString('zh-CN')} 字`));
-        if (d) meta.appendChild(document.createTextNode(` · ${d}`));
-        main.appendChild(meta);
+        main.appendChild(ccxEl('div', 'ccx-arch-meta',
+            `${e.currentOnly ? '当前' : '原'}第 ${e.floor} 楼 · ${e.roleName}${d ? ` · ${d}` : ''}`));
         main.appendChild(ccxEl('div', 'ccx-arch-body', e.text || '（空消息）'));
         row.appendChild(main);
         box.appendChild(row);
@@ -1341,19 +1292,15 @@ function openArchiveViewer({ blockIndex = null, floors = null, title = '' } = {}
     }
     entries.forEach((e, idx) => {
         const row = ccxEl('label', 'ccx-arch-item');
-        const chars = String(e.text || '').length;
-        row.dataset.search = `${e.floor} ${e.roleName} ${chars} ${e.text}`.toLowerCase();
+        row.dataset.search = `${e.floor} ${e.roleName} ${e.text}`.toLowerCase();
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.dataset.entry = String(idx);
         row.appendChild(cb);
         const main = ccxEl('div', 'ccx-arch-main');
         const d = formatArchiveDate(e.date);
-        const meta = ccxEl('div', 'ccx-arch-meta');
-        meta.appendChild(document.createTextNode(`原第 ${e.floor} 楼 · ${e.roleName} · `));
-        meta.appendChild(ccxEl('span', 'ccx-arch-chars', `${chars.toLocaleString('zh-CN')} 字`));
-        meta.appendChild(document.createTextNode(`${d ? ` · ${d}` : ''} · 来自当前第 ${e.blockIndex} 楼压缩块`));
-        main.appendChild(meta);
+        main.appendChild(ccxEl('div', 'ccx-arch-meta',
+            `原第 ${e.floor} 楼 · ${e.roleName}${d ? ` · ${d}` : ''} · 来自当前第 ${e.blockIndex} 楼压缩块`));
         main.appendChild(ccxEl('div', 'ccx-arch-body', e.text || '（空消息）'));
         row.appendChild(main);
         list.appendChild(row);
@@ -1362,13 +1309,8 @@ function openArchiveViewer({ blockIndex = null, floors = null, title = '' } = {}
 
     const foot = ccxEl('div', 'ccx-archive-foot');
     const status = ccxEl('span', 'ccx-archive-status', '');
-    const totalChars = entries.reduce((s, e) => s + String(e.text || '').length, 0);
     const updateStatus = () => {
-        const picked = [...list.querySelectorAll('input[type="checkbox"]:checked')]
-            .map(cb => entries[Number(cb.dataset.entry)]).filter(Boolean);
-        const pickedChars = picked.reduce((s, e) => s + String(e.text || '').length, 0);
-        status.textContent = `共 ${entries.length} 条 · ${totalChars.toLocaleString('zh-CN')} 字`
-            + (picked.length ? ` · 已勾选 ${picked.length} 条 / ${pickedChars.toLocaleString('zh-CN')} 字` : '');
+        status.textContent = `共 ${entries.length} 条 · 已勾选 ${list.querySelectorAll('input[type="checkbox"]:checked').length} 条`;
     };
     list.addEventListener('change', updateStatus);
     const copyBtn = ccxEl('button', 'ccx-btn', '复制选中');
@@ -1896,7 +1838,6 @@ function loadConfigToUI() {
     set('ccx-break-armor', config.breakArmor);
     const ck = config.check || DEFAULT_CONFIG.check;
     set('ccx-check-enabled', ck.enabled, true);
-    set('ccx-check-usemode', ck.useMode || 'next');
     set('ccx-check-prompt', ck.prompt);
     // 自动
     set('ccx-auto-enabled', config.auto.enabled, true);
@@ -1964,7 +1905,6 @@ function syncFromUI() {
     config.breakArmor = v('ccx-break-armor');
     config.check = config.check || clone(DEFAULT_CONFIG.check);
     config.check.enabled = c('ccx-check-enabled');
-    config.check.useMode = v('ccx-check-usemode') || 'next';
     config.check.prompt = v('ccx-check-prompt') || DEFAULT_CHECK_PROMPT;
     config.auto.enabled = c('ccx-auto-enabled');
     config.auto.interval = Math.max(2, n('ccx-auto-interval', 10));
