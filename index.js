@@ -91,6 +91,7 @@ const DEFAULT_CONFIG = {
     auto: { enabled: false, interval: 10, chunk: 10, keep: 6, trigger: 'received', cooldownSec: 120, maxChunks: 3, log: [] },
     adv: {
         temperature: 0.3, sendTemp: true, maxTokens: 4096, tokenField: 'max_tokens',
+        minSummaryChars: 30,
         timeout: 600, maxInput: 0, blockRole: 'assistant', addGuide: true,
         inlineBackup: true, showBall: true,
     },
@@ -410,6 +411,11 @@ async function callChat(messages, maxTokensOverride) {
     if (!content.trim()) throw new Error('模型返回内容为空（推理模型可能需要更大的 max_tokens，或结果在其它字段）');
     return { content, usage: data?.usage ?? null, raw: data };
 }
+/** 摘要质量闸门：明显偏短的结果不写进聊天记录 */
+function isSummaryTooShort(summary) {
+    const min = Math.max(0, Number(config.adv?.minSummaryChars ?? 30));
+    return min > 0 && String(summary || '').trim().length < min;
+}
 async function requestSummary(originalText, promptText, targetChars = null) {
     const lengthInstruction = buildLengthInstruction(targetChars, String(originalText || '').length);
     const systemParts = [
@@ -418,6 +424,8 @@ async function requestSummary(originalText, promptText, targetChars = null) {
         String(promptText || PRESETS.balanced).trim(),
         lengthInstruction,
     ].filter(Boolean);
+    const baseSystem = [String(config.jailbreak || '').trim(), String(config.breakArmor || '').trim(),
+        String(promptText || PRESETS.balanced).trim()].filter(Boolean).join('\n\n----\n\n') || PRESETS.balanced;
     const messages = [
         { role: 'system', content: systemParts.join('\n\n----\n\n') || PRESETS.balanced },
         { role: 'user', content: `以下是需要压缩的聊天记录原文：\n\n${originalText}\n\n请严格按照系统提示的要求输出压缩结果。` },
@@ -425,9 +433,34 @@ async function requestSummary(originalText, promptText, targetChars = null) {
     // 目标字数较大时自动抬高 max_tokens，避免结果被 API 截断
     const baseTokens = Number(config.adv.maxTokens) || 4096;
     const needed = targetChars ? Math.ceil(targetChars * 2) + 256 : 0;
-    const { content } = await callChat(messages, Math.max(baseTokens, needed));
-    const cleaned = cleanSummary(content);
+    const tokens = Math.max(baseTokens, needed);
+    const { content } = await callChat(messages, tokens);
+    let cleaned = cleanSummary(content);
     if (!cleaned) throw new Error('模型返回内容清洗后为空');
+    // 结果异常偏短：先撤掉长度限制重试一次，仍短则拒绝写入，避免生成空壳压缩块
+    if (isSummaryTooShort(cleaned)) {
+        log(`模型只返回 ${cleaned.length} 字，疑似异常（原文 ${String(originalText).length} 字），去掉长度要求重试一次…`);
+        const retry = [
+            { role: 'system', content: baseSystem },
+            {
+                role: 'user',
+                content: `以下是需要压缩的聊天记录原文：\n\n${originalText}\n\n`
+                    + `请输出完整的前情记录：按发生顺序逐条列出关键事件，每条一行以「- 」开头，`
+                    + `不要只写一句话，不要只输出标题或说明，也不要输出思考过程。只输出记录正文。`,
+            },
+        ];
+        try {
+            const { content: c2 } = await callChat(retry, tokens);
+            const cleaned2 = cleanSummary(c2);
+            if (cleaned2 && cleaned2.length > cleaned.length) cleaned = cleaned2;
+        } catch (e) {
+            log(`重试失败：${friendlyError(e)}`, 'err');
+        }
+    }
+    if (isSummaryTooShort(cleaned)) {
+        throw new Error(`摘要只有 ${cleaned.length} 字，明显异常，已放弃写入以免污染聊天记录。`
+            + `常见原因：模型把正文放进了 <think> 思考块、max_tokens 过小、或输出字数设得太小；可在「高级」调大最小摘要字数保护或关闭它。`);
+    }
     return cleaned;
 }
 /** 自检：把原文与摘要一起交给模型，让它列出被省略的关键信息 */
@@ -899,6 +932,47 @@ async function restoreAll() {
     if (!count && !missing) { toast('当前聊天里没有压缩块', 'info'); return; }
     await persist();
     toast(`已还原 ${count} 个压缩块${missing ? `，${missing} 个因内联原文被清除而无法还原` : ''}`, count ? 'success' : 'warning');
+}
+/** 把摘要异常偏短的压缩块还原成原文，并立即按原分段重新压缩 */
+async function fixEmptyBlocks() {
+    if (busy) { toast('请等待当前任务结束', 'warning'); return; }
+    const chat = getChat();
+    const min = Math.max(0, Number(config.adv?.minSummaryChars ?? 30));
+    const isBad = m => {
+        if (!m?.extra?.[MARK]) return false;
+        const body = String(m.mes || '').replace(/^【[^】]*】\s*/, '');
+        // 扣掉引导语，只判断摘要正文
+        const summary = body.split('（以上为已发生剧情的压缩记录')[0].trim();
+        return min > 0 && summary.length < min;
+    };
+    const badIdx = chat.map((m, i) => (isBad(m) ? i : -1)).filter(i => i >= 0);
+    if (!badIdx.length) { toast('没有发现空壳压缩块', 'info'); return; }
+    const withBackup = badIdx.filter(i => Array.isArray(chat[i].extra?.ccx_original) && chat[i].extra.ccx_original.length);
+    if (!withBackup.length) {
+        toast(`发现 ${badIdx.length} 个空壳块，但内联原文已被清除，无法自动修复`, 'warning');
+        return;
+    }
+    // 记录每个坏块覆盖的稳定楼层范围，还原后按这个范围重压
+    const ranges = [];
+    const { map } = buildFloorMap(chat);
+    for (const i of withBackup) ranges.push({ start: map[i]?.start ?? i, end: map[i]?.end ?? i });
+    for (let k = withBackup.length - 1; k >= 0; k--) {
+        const i = withBackup[k];
+        const orig = chat[i].extra.ccx_original;
+        chat.splice(i, 1, ...orig.map(clone));
+    }
+    await persist();
+    toast(`已还原 ${withBackup.length} 个空壳块，开始重新压缩`, 'info');
+    log(`修复空壳块：还原 ${withBackup.length} 个，重新压缩中…`);
+    // 逐段重压，沿用当前手动分段设置
+    for (const rg of ranges) {
+        if (stopFlag) break;
+        await runCompression({
+            from: rg.start, to: rg.end,
+            chunk: config.manual.chunk, mode: config.manual.mode,
+            skip: false, reason: '修复',
+        });
+    }
 }
 async function stripBackups() {
     const chat = getChat();
@@ -1854,6 +1928,7 @@ function loadConfigToUI() {
     set('ccx-adv-temperature', config.adv.temperature);
     set('ccx-adv-send-temp', config.adv.sendTemp, true);
     set('ccx-adv-max-tokens', config.adv.maxTokens);
+    set('ccx-adv-min-summary', config.adv.minSummaryChars);
     set('ccx-adv-token-field', config.adv.tokenField);
     set('ccx-adv-timeout', config.adv.timeout);
     set('ccx-adv-max-input', config.adv.maxInput);
@@ -1919,6 +1994,7 @@ function syncFromUI() {
     config.adv.tokenField = v('ccx-adv-token-field') || 'max_tokens';
     config.adv.timeout = Math.max(10, n('ccx-adv-timeout', 600));
     config.adv.maxInput = Math.max(0, n('ccx-adv-max-input', 0));
+    config.adv.minSummaryChars = Math.max(0, n('ccx-adv-min-summary', 30));
     config.adv.blockRole = v('ccx-adv-block-role') || 'assistant';
     config.adv.addGuide = c('ccx-adv-add-guide');
     config.adv.inlineBackup = c('ccx-inline-backup');
@@ -2116,6 +2192,9 @@ function bindUI() {
         log('已请求停止，将在当前请求结束后停止');
     });
     $id('ccx-btn-recompress')?.addEventListener('click', recompress);
+    $id('ccx-btn-fix-empty')?.addEventListener('click', async () => {
+        try { await fixEmptyBlocks(); } catch (e) { toast(`修复失败：${friendlyError(e)}`, 'error'); }
+    });
 
     // 输出字数
     $id('ccx-length-mode')?.addEventListener('change', () => {

@@ -59,7 +59,9 @@
             <button type="button" class="ccx-btn ccx-btn-primary" id="ccx-btn-run">▶ 压缩选中楼层</button>
             <button type="button" class="ccx-btn ccx-btn-danger" id="ccx-btn-stop" disabled>■ 停止</button>
             <button type="button" class="ccx-btn ccx-btn-ghost" id="ccx-btn-recompress">二次压缩（合并压缩块）</button>
+            <button type="button" class="ccx-btn" id="ccx-btn-fix-empty">修复空壳压缩块</button>
           </div>
+          <p class="ccx-note">如果之前的压缩结果只有几个字（模型异常返回），点「修复空壳压缩块」会用备份原文还原这些块并重新压缩；没有内联原文的块无法修复。</p>
           <div class="ccx-progress" id="ccx-progress" hidden>
             <div class="ccx-progress-bar"><span id="ccx-progress-bar"></span></div>
             <div class="ccx-progress-text" id="ccx-progress-text"></div>
@@ -308,6 +310,10 @@
           <div class="ccx-row ccx-row-2">
             <label>请求超时（秒，长文本可调大）<input type="number" id="ccx-adv-timeout" min="10" step="30" value="600"></label>
             <label>单次送模最大原文字数（0=不限）<input type="number" id="ccx-adv-max-input" min="0" step="2000" value="0"></label>
+          </div>
+          <div class="ccx-row ccx-row-2">
+            <label>最小摘要字数保护（0=关闭）<input type="number" id="ccx-adv-min-summary" min="0" step="10" value="30"></label>
+            <span class="ccx-hint">模型只回几个字时会去掉长度要求重试一次，仍过短则拒绝写入，避免生成空壳压缩块。</span>
           </div>
           <label>自定义代理 / 完整端点前缀（可留空）<input type="text" id="ccx-adv-proxy" placeholder="留空则直连上方 Base URL" spellcheck="false"></label>
           <label>压缩块作为<select id="ccx-adv-block-role"><option value="assistant">角色消息（推荐，进入上下文）</option><option value="user">用户消息</option></select></label>
