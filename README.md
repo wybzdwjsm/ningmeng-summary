@@ -6,7 +6,7 @@
 
 **压缩结果直接写回聊天记录，不写世界书、不额外注入——往上翻看到的就是压缩后的内容，发给模型的上下文同时变短。**
 
-![version](https://img.shields.io/badge/version-v1.7.3-6d4df6?style=flat-square)
+![version](https://img.shields.io/badge/version-v1.7.4-6d4df6?style=flat-square)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.18%2B-8b5cf6?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI%20Compatible-4b2fc4?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-1f1b2e?style=flat-square)
@@ -134,7 +134,9 @@ SillyTavern 构建 Chat Completions 提示词时只读取 `chat[i].mes`，而 `i
 
 **模型列表为空**：部分中转不提供 `/models`，直接在模型框手填模型名即可。
 
-**模型只回几个字（如 3–5 万字的原文只压出十几字）**：多为超长原文把模型压垮，或推理模型的思考过程吃掉了输出 token。插件现已默认把单次送模原文截到 12000 字（保留头尾、中间略去），短摘要重试时自动把 token 提到 8192 以上，并在日志里打印输出 token 与推理字段长度供排查。若仍异常，可再调大「最大输出 token」、关闭 `temperature` 或把 token 参数名改为 `max_completion_tokens`。
+**模型只回几个字 / 日志出现 `输出token=1`**：先查 **API 账户余额和密钥**——`insufficient balance`、`billing_error`、`quota` 这类上游错误会返回占位文本而不是真正的压缩结果，插件会识别并立即中止整次压缩，不再白等后续段。用「API」页的「测试一次生成」可快速确认账户是否可用。
+
+如果账户正常，再看另外两类：超长原文把模型压垮，或推理模型的思考过程吃掉输出 token。插件现已默认把单次送模原文截到 12000 字（保留头尾、中间略去），兼容 `reasoning_content` 字段，短摘要重试时自动把 token 提到 8192 以上，并在日志里打印 `输出token / max_tokens / 推理字段字数` 供排查。仍异常时可调大「最大输出 token」、关闭 `temperature`，或把 token 参数名改为 `max_completion_tokens`。
 
 **压缩后想看原文**：点压缩块上的「原文」，或在「原文」页输入楼层号；只读查看不会改变聊天记录。
 
@@ -175,6 +177,6 @@ README.md       本文件
 
 <div align="center">
 
-当前版本 **v1.7.3** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
+当前版本 **v1.7.4** · 兼容 SillyTavern 1.18+ · OpenAI Chat Completions 格式 API
 
 </div>

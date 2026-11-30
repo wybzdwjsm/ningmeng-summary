@@ -281,12 +281,21 @@ function truncateMiddle(s, max) {
     const tail = Math.max(200, max - head - 60);
     return `${s.slice(0, head)}\n\n…〔原文中间约 ${s.length - max} 字过长已略去，请依据剩余内容压缩〕…\n\n${s.slice(-tail)}`;
 }
+/** 账户 / 配额级错误：重试无意义，应立即中止整次压缩 */
+function isFatalApiError(message) {
+    const m = String(message || '');
+    return /insufficient[_ ]?balance|billing_error|quota|credit|余额不足|额度|欠费|payment|HTTP 402|billing|no[_ ]?api[_ ]?key|invalid[_ ]?api[_ ]?key/i.test(m);
+}
 function friendlyError(e) {
     const m = String(e?.message || e || '未知错误');
     if (/Failed to fetch|NetworkError|Load failed|TypeError/i.test(m)) {
         return '浏览器无法直连该端点（常见于 CORS 跨域限制或地址错误）。请换用支持跨域的 API，或在「高级」填写代理前缀。';
     }
     if (/abort/i.test(m)) return '请求已取消';
+    if (isFatalApiError(m)) {
+        return 'API 账户余额不足 / 配额受限 / 密钥无权限（上游返回 billing 错误）。请充值、更换密钥或换用其它端点；'
+            + '这类错误重试也不会成功，已停止本次压缩。原始信息：' + m.slice(0, 160);
+    }
     return m.slice(0, 400);
 }
 
@@ -401,6 +410,16 @@ async function callChat(messages, maxTokensOverride) {
     const data = await apiFetch(config.api.chatPath, body, config.adv.timeout);
     const content = extractContent(data);
     if (!content.trim()) throw new Error('模型返回内容为空（推理模型可能需要更大的 max_tokens，或结果在其它字段）');
+    const u = data?.usage || {};
+    const outTokens = Number(u.completion_tokens ?? u.output_tokens);
+    // 上游没真正生成：只吐 1 个 token，常见于余额不足、限流或模型名错误时的占位响应
+    if (Number.isFinite(outTokens) && outTokens <= 2 && content.trim().length < 200) {
+        const err = new Error(`上游未生成有效内容（completion_tokens=${outTokens}，返回仅 ${content.trim().length} 字）。`
+            + '通常是 API 余额不足 / 被限流 / 模型名无效，请检查账户或换用其它模型。'
+            + `返回内容：${content.trim().slice(0, 80)}`);
+        err.ccxFatal = true;
+        throw err;
+    }
     return { content, usage: data?.usage ?? null, raw: data };
 }
 /** 摘要质量闸门：明显偏短的结果不写进聊天记录 */
@@ -770,8 +789,15 @@ async function runCompression({ from, to, chunk, mode, skip, reason = '手动' }
                 log(`✓ 第 ${i + 1} 段完成：${first}–${last} 楼，${beforeChars} 字 → ${summary.length} 字${targetChars ? `（目标 ${targetChars} 字）` : ''}`, 'ok');
             } catch (e) {
                 failCount++;
+                const fatal = !!e?.ccxFatal || isFatalApiError(e?.message);
                 const msg = friendlyError(e);
                 log(`✗ 第 ${i + 1} 段失败（${first}–${last} 楼）：${msg}`, 'err');
+                if (fatal) {
+                    log('账户 / 上游级错误，已中止本次压缩，不再发送后续请求', 'err');
+                    toast('API 账户或上游异常，已停止压缩，请检查余额 / 密钥 / 模型名', 'error');
+                    stopFlag = true;
+                    break;
+                }
                 if (stopFlag || /取消|超时/.test(msg)) break;
             }
 
