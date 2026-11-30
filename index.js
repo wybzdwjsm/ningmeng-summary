@@ -78,7 +78,7 @@ const DEFAULT_CONFIG = {
     adv: {
         temperature: 0.3, sendTemp: true, maxTokens: 4096, tokenField: 'max_tokens',
         minSummaryChars: 30,
-        timeout: 600, maxInput: 0, blockRole: 'assistant', addGuide: true,
+        timeout: 600, maxInput: 12000, blockRole: 'assistant', addGuide: true,
         inlineBackup: true, showBall: true,
     },
 };
@@ -137,6 +137,8 @@ function loadConfig() {
         const merged = mergeConfig(base, JSON.parse(raw));
         // v1.4.3：旧默认超时 180 秒对长文本/慢模型太短，自动升级一次
         if (merged.adv?.timeout === 180) merged.adv.timeout = 600;
+        // v1.7.3：旧的「不限输入长度」会让超长原文把模型压垮，升级到安全上限
+        if (merged.adv?.maxInput === 0) merged.adv.maxInput = 12000;
         return merged;
     } catch (e) {
         console.warn('[ContextCompressor] 配置读取失败，使用默认值', e);
@@ -366,6 +368,13 @@ async function apiFetch(path, body, timeoutSec) {
         if (activeController === ctrl) activeController = null;
     }
 }
+/** 推理模型的思考内容字段名：不同中转叫法不一 */
+function extractReasoning(data) {
+    const msg = data?.choices?.[0]?.message ?? {};
+    let r = msg.reasoning_content ?? msg.reasoning ?? data?.reasoning_content ?? '';
+    if (Array.isArray(r)) r = r.map(x => typeof x === 'string' ? x : (x?.text ?? '')).join('');
+    return typeof r === 'string' ? r : '';
+}
 function extractContent(data) {
     let c = data?.choices?.[0]?.message?.content
         ?? data?.choices?.[0]?.text
@@ -374,7 +383,10 @@ function extractContent(data) {
         ?? data?.response
         ?? '';
     if (Array.isArray(c)) c = c.map(x => typeof x === 'string' ? x : (x?.text ?? '')).join('');
-    return typeof c === 'string' ? c : '';
+    c = typeof c === 'string' ? c : '';
+    // 推理模型把正文塞进 reasoning 字段时兜底取出，避免只拿到几个字
+    if (!c.trim()) c = extractReasoning(data);
+    return c;
 }
 async function callChat(messages, maxTokensOverride) {
     if (!config.api.model) throw new Error('请先选择或填写模型');
@@ -414,12 +426,17 @@ async function requestSummary(originalText, promptText, targetChars = null) {
     const baseTokens = Number(config.adv.maxTokens) || 4096;
     const needed = targetChars ? Math.ceil(targetChars * 2) + 256 : 0;
     const tokens = Math.max(baseTokens, needed);
-    const { content } = await callChat(messages, tokens);
-    let cleaned = cleanSummary(content);
+    const first = await callChat(messages, tokens);
+    let cleaned = cleanSummary(first.content);
     if (!cleaned) throw new Error('模型返回内容清洗后为空');
     // 结果异常偏短：先撤掉长度限制重试一次，仍短则拒绝写入，避免生成空壳压缩块
     if (isSummaryTooShort(cleaned)) {
-        log(`模型只返回 ${cleaned.length} 字，疑似异常（原文 ${String(originalText).length} 字），去掉长度要求重试一次…`);
+        const u = first.usage || {};
+        const reasoningLen = extractReasoning(first.raw).length;
+        log(`模型只返回 ${cleaned.length} 字（原文 ${String(originalText).length} 字，`
+            + `输出token=${u.completion_tokens ?? u.output_tokens ?? '?'}，max_tokens=${tokens}，`
+            + `推理字段=${reasoningLen} 字），去掉长度要求并加大 token 重试一次…`);
+        const retryTokens = Math.max(8192, tokens);
         const retry = [
             { role: 'system', content: baseSystem },
             {
@@ -430,8 +447,8 @@ async function requestSummary(originalText, promptText, targetChars = null) {
             },
         ];
         try {
-            const { content: c2 } = await callChat(retry, tokens);
-            const cleaned2 = cleanSummary(c2);
+            const second = await callChat(retry, retryTokens);
+            const cleaned2 = cleanSummary(second.content);
             if (cleaned2 && cleaned2.length > cleaned.length) cleaned = cleaned2;
         } catch (e) {
             log(`重试失败：${friendlyError(e)}`, 'err');
